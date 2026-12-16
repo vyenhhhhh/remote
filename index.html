@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>LAFVIN Remote</title>
+<style>
+  :root { --bg:#0f1720; --card:#1b2733; --btn:#2a3b4d; --on:#16a085; --stop:#c0392b; --txt:#e8eef4; --mut:#8ea0b2; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; user-select:none; -webkit-user-select:none; }
+  html,body { margin:0; background:var(--bg); color:var(--txt); font-family:-apple-system,system-ui,Segoe UI,Roboto,sans-serif; touch-action:manipulation; }
+  body { max-width:480px; margin:0 auto; padding:16px 16px 32px; }
+  h1 { font-size:18px; margin:4px 0 12px; text-align:center; }
+  .row { display:flex; gap:8px; align-items:center; }
+  #conn { flex:1; padding:14px; font-size:16px; border:0; border-radius:12px; background:var(--on); color:#fff; font-weight:600; }
+  #conn.off { background:var(--btn); }
+  #status { font-size:13px; color:var(--mut); margin:8px 2px 14px; text-align:center; min-height:18px; }
+  .pad { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; touch-action:none; }
+  .pad button, .modes button { border:0; border-radius:16px; background:var(--btn); color:var(--txt); font-size:28px; padding:0; height:88px; touch-action:none; }
+  .pad button.on { background:var(--on); }
+  .pad button.stop { background:var(--stop); font-size:18px; font-weight:700; }
+  .pad .sp { visibility:hidden; }
+  .card { background:var(--card); border-radius:16px; padding:14px; margin-top:18px; }
+  .card h2 { font-size:13px; margin:0 0 10px; color:var(--mut); font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
+  .modes { display:grid; grid-template-columns:repeat(2,1fr); gap:8px; }
+  .modes button { height:52px; font-size:15px; border-radius:12px; touch-action:manipulation; }
+  .modes button.active { background:var(--on); }
+  input[type=range] { width:100%; }
+  #speedlbl { float:right; color:var(--txt); }
+  #log { font-size:12px; color:var(--mut); margin-top:14px; text-align:center; min-height:16px; }
+</style>
+</head>
+<body>
+  <h1>LAFVIN 4WD Remote</h1>
+  <div class="row"><button id="conn" class="off">Connect to JDY-16</button></div>
+  <div id="status">Not connected</div>
+
+  <div class="pad">
+    <button data-cmd="@135#x" aria-label="Forward left">&#8598;</button>
+    <button data-cmd="@90#x" aria-label="Forward">&#9650;</button>
+    <button data-cmd="@45#x" aria-label="Forward right">&#8599;</button>
+
+    <button data-cmd="%L#" aria-label="Spin left">&#9664;</button>
+    <button id="stop" class="stop">STOP</button>
+    <button data-cmd="%R#" aria-label="Spin right">&#9654;</button>
+
+    <button class="sp" disabled></button>
+    <button data-cmd="@-90#x" aria-label="Backward">&#9660;</button>
+    <button class="sp" disabled></button>
+  </div>
+
+  <div class="card">
+    <h2>Speed <span id="speedlbl">60</span></h2>
+    <input id="speed" type="range" min="30" max="150" step="10" value="60">
+  </div>
+
+  <div class="card">
+    <h2>Auto modes (tap again or STOP to exit)</h2>
+    <div class="modes">
+      <button data-mode="F">Follow me</button>
+      <button data-mode="A">Avoid obstacles</button>
+      <button data-mode="T">Line tracking</button>
+      <button data-mode="P">Light seeking</button>
+    </div>
+  </div>
+
+  <div id="log"></div>
+
+<script>
+(function () {
+  const enc = new TextEncoder();
+  const $ = (s) => document.querySelector(s);
+  let device = null, ch = null;
+  let mode = 'idle';            // 'idle' | 'G' | 'F' | 'A' | 'T' | 'P'
+  let speed = 60;
+  const queue = [];
+  let busy = false;
+
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  function log(t) { $('#log').textContent = t; }
+
+  function renderMode() {
+    document.querySelectorAll('.modes button').forEach(b =>
+      b.classList.toggle('active', b.dataset.mode === mode));
+    if (ch) $('#status').textContent = 'Connected to ' + (device && device.name || 'JDY-16') +
+      ' \u2022 mode: ' + (mode === 'idle' ? 'idle' : mode === 'G' ? 'manual drive' : 'auto ' + mode);
+  }
+
+  function setConnected(on) {
+    const b = $('#conn');
+    b.textContent = on ? 'Disconnect' : 'Connect to JDY-16';
+    b.classList.toggle('off', !on);
+    if (!on) $('#status').textContent = 'Not connected';
+    else renderMode();
+  }
+
+  // Commands are sent one at a time with a gap, because the car's sketch
+  // joins bytes that arrive too close together and then ignores them.
+  async function pump() {
+    if (busy) return;
+    busy = true;
+    while (queue.length) {
+      const item = queue.shift();
+      if (!ch) { queue.length = 0; break; }
+      try {
+        const v = enc.encode(item.s);
+        if (ch.properties.writeWithoutResponse) await ch.writeValueWithoutResponse(v);
+        else await ch.writeValue(v);
+      } catch (e) { log('Send failed: ' + e.message); }
+      await sleep(item.wait);
+    }
+    busy = false;
+  }
+  function send(s, wait = 90) {
+    if (!ch) { log('Not connected'); return; }
+    queue.push({ s, wait });
+    pump();
+  }
+
+  function enterDrive() {
+    if (mode === 'G') return;
+    if (mode !== 'idle') send('%Q#', 700);
+    send('%G#', 200);
+    send('%' + speed + '+x', 120);
+    mode = 'G';
+    renderMode();
+  }
+
+  function setMode(m) {
+    if (!ch) { log('Connect first'); return; }
+    if (mode === m) { exitMode(); return; }
+    if (mode !== 'idle') send('%Q#', 700);
+    send('%' + m + '#', 150);
+    mode = m;
+    renderMode();
+  }
+  function exitMode() {
+    if (mode === 'G') { send('%S#'); return; }
+    if (mode !== 'idle') { send('%Q#', 300); mode = 'idle'; renderMode(); }
+  }
+
+  // Hold-to-drive buttons
+  document.querySelectorAll('.pad button[data-cmd]').forEach(el => {
+    let down = false;
+    el.addEventListener('pointerdown', e => {
+      e.preventDefault();
+      if (!ch) { log('Connect first'); return; }
+      try { el.setPointerCapture(e.pointerId); } catch (_) {}
+      down = true; el.classList.add('on');
+      enterDrive();
+      send(el.dataset.cmd);
+    });
+    const up = () => {
+      if (!down) return;
+      down = false; el.classList.remove('on');
+      send('%S#');
+    };
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+    el.addEventListener('contextmenu', e => e.preventDefault());
+  });
+
+  $('#stop').addEventListener('click', () => {
+    if (!ch) { log('Connect first'); return; }
+    if (mode === 'G') send('%S#');
+    else exitMode();
+  });
+
+  document.querySelectorAll('.modes button').forEach(b =>
+    b.addEventListener('click', () => setMode(b.dataset.mode)));
+
+  $('#speed').addEventListener('input', e => {
+    speed = parseInt(e.target.value, 10);
+    $('#speedlbl').textContent = speed;
+  });
+  $('#speed').addEventListener('change', () => {
+    if (ch && mode === 'G') send('%' + speed + '+x');
+  });
+
+  async function connect() {
+    if (!navigator.bluetooth) {
+      log('This browser has no Web Bluetooth. Open this page in Bluefy.');
+      return;
+    }
+    try {
+      log('Scanning...');
+      device = await navigator.bluetooth.requestDevice({
+        acceptAllDevices: true,
+        optionalServices: [0xFFE0]
+      });
+      device.addEventListener('gattserverdisconnected', () => {
+        ch = null; mode = 'idle'; queue.length = 0; setConnected(false); log('Disconnected');
+      });
+      const server = await device.gatt.connect();
+      const svc = await server.getPrimaryService(0xFFE0);
+      ch = await svc.getCharacteristic(0xFFE1);
+      mode = 'idle';
+      setConnected(true);
+      log('Ready. Hold an arrow to drive.');
+    } catch (e) {
+      ch = null; setConnected(false);
+      log('Could not connect: ' + e.message);
+    }
+  }
+
+  $('#conn').addEventListener('click', () => {
+    if (ch && device && device.gatt.connected) device.gatt.disconnect();
+    else connect();
+  });
+
+  if (!navigator.bluetooth) log('This browser has no Web Bluetooth. Open this page in Bluefy.');
+})();
+</script>
+</body>
+</html>
