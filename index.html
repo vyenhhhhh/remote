@@ -180,25 +180,32 @@
       log('This browser has no Web Bluetooth. Open this page in Bluefy.');
       return;
     }
+    let step = 'start';
     try {
+      step = 'scanning for devices';
       log('Scanning...');
       device = await navigator.bluetooth.requestDevice({
         acceptAllDevices: true,
-        optionalServices: [0xFFE0]
+        optionalServices: [0xFFE0, 0xFFF0, 0xFFE5, 0xFFB0, 0xFFC0, 0xFF00, 0xFFD0]
       });
       device.addEventListener('gattserverdisconnected', () => {
         ch = null; mode = 'idle'; queue.length = 0; setConnected(false); log('Disconnected');
       });
+      step = 'connecting to ' + (device.name || 'device');
+      log('Connecting to ' + (device.name || 'device') + '...');
       const server = await device.gatt.connect();
       log('Connected to device, looking for service FFE0...');
+      step = 'finding service FFE0';
       const svc = await server.getPrimaryService(0xFFE0);
+      step = 'finding characteristic FFE1';
       ch = await svc.getCharacteristic(0xFFE1);
       mode = 'idle';
       setConnected(true);
       log('Ready. Hold an arrow to drive.');
     } catch (e) {
       ch = null; setConnected(false);
-      log('Could not connect: ' + e.message);
+      const msg = (e && (e.message || e.name)) || String(e);
+      log('Failed at: ' + step + ' - ' + msg);
     }
   }
 
