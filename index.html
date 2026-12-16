@@ -184,10 +184,21 @@
     try {
       step = 'scanning for devices';
       log('Scanning...');
-      device = await navigator.bluetooth.requestDevice({
-        acceptAllDevices: true,
-        optionalServices: [0xFFE0, 0xFFF0, 0xFFE5, 0xFFB0, 0xFFC0, 0xFF00, 0xFFD0]
-      });
+      const SVC = '0000ffe0-0000-1000-8000-00805f9b34fb';
+      try {
+        device = await navigator.bluetooth.requestDevice({
+          acceptAllDevices: true,
+          optionalServices: [SVC]
+        });
+      } catch (e1) {
+        const m1 = (e1 && (e1.message || e1.name)) || String(e1);
+        log('First scan failed (' + m1 + '). Trying again by name...');
+        step = 'scanning by name JDY';
+        device = await navigator.bluetooth.requestDevice({
+          filters: [{ namePrefix: 'JDY' }],
+          optionalServices: [SVC]
+        });
+      }
       device.addEventListener('gattserverdisconnected', () => {
         ch = null; mode = 'idle'; queue.length = 0; setConnected(false); log('Disconnected');
       });
@@ -196,15 +207,15 @@
       const server = await device.gatt.connect();
       log('Connected to device, looking for service FFE0...');
       step = 'finding service FFE0';
-      const svc = await server.getPrimaryService(0xFFE0);
+      const svc = await server.getPrimaryService(SVC);
       step = 'finding characteristic FFE1';
-      ch = await svc.getCharacteristic(0xFFE1);
+      ch = await svc.getCharacteristic('0000ffe1-0000-1000-8000-00805f9b34fb');
       mode = 'idle';
       setConnected(true);
       log('Ready. Hold an arrow to drive.');
     } catch (e) {
       ch = null; setConnected(false);
-      const msg = (e && (e.message || e.name)) || String(e);
+      const msg = [e && e.name, e && e.message].filter(Boolean).join(': ') || String(e);
       log('Failed at: ' + step + ' - ' + msg);
     }
   }
